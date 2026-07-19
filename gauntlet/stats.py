@@ -1,0 +1,151 @@
+"""Evidence statistics — the corrections a serious allocator expects.
+
+Sharpe in isolation overstates skill: it ignores non-normality and, across
+many strategy configurations tried, multiple-testing inflation. These
+functions provide the standard corrections: the Probabilistic Sharpe Ratio
+(sample length, skew, kurtosis) and the Deflated Sharpe Ratio (PSR against a
+benchmark inflated by the number of trials searched), per Bailey & Lopez de
+Prado (2012), plus the plain risk metrics they build on.
+
+Extracted verbatim from the pure-function section of ``fable5.metrics``.
+Everything here is stdlib-only and operates on plain sequences of per-period
+returns / equity values.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Sequence
+
+
+def sharpe(returns: Sequence[float], periods_per_year: float = 252.0) -> float | None:
+    if len(returns) < 2:
+        return None
+    mean = sum(returns) / len(returns)
+    variance = sum((r - mean) ** 2 for r in returns) / (len(returns) - 1)
+    std = math.sqrt(variance)
+    if std == 0.0:
+        return None
+    return mean / std * math.sqrt(periods_per_year)
+
+
+def sortino(returns: Sequence[float], periods_per_year: float = 252.0) -> float | None:
+    if len(returns) < 2:
+        return None
+    mean = sum(returns) / len(returns)
+    downside = [min(0.0, r) for r in returns]
+    downside_var = sum(d**2 for d in downside) / (len(returns) - 1)
+    downside_std = math.sqrt(downside_var)
+    if downside_std == 0.0:
+        return None
+    return mean / downside_std * math.sqrt(periods_per_year)
+
+
+def max_drawdown(equity_curve: Sequence[float]) -> float:
+    """Max peak-to-trough decline as a positive fraction (0.2 == -20%)."""
+    peak = -math.inf
+    worst = 0.0
+    for value in equity_curve:
+        peak = max(peak, value)
+        if peak > 0:
+            worst = max(worst, (peak - value) / peak)
+    return worst
+
+
+def hit_rate(pnls: Sequence[float]) -> float | None:
+    if not pnls:
+        return None
+    return sum(1 for pnl in pnls if pnl > 0) / len(pnls)
+
+
+def _norm_cdf(x: float) -> float:
+    return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
+
+
+def _moments(returns: Sequence[float]) -> tuple[int, float, float, float, float]:
+    """Return (n, mean, std, skew, excess_kurtosis) for a return series."""
+    n = len(returns)
+    mean = sum(returns) / n
+    var = sum((r - mean) ** 2 for r in returns) / (n - 1)
+    std = math.sqrt(var)
+    if std == 0.0:
+        return n, mean, 0.0, 0.0, 0.0
+    skew = (sum((r - mean) ** 3 for r in returns) / n) / std**3
+    kurt = (sum((r - mean) ** 4 for r in returns) / n) / std**4
+    return n, mean, std, skew, kurt - 3.0
+
+
+def probabilistic_sharpe_ratio(
+    returns: Sequence[float], benchmark_sr: float = 0.0
+) -> float | None:
+    """P(true Sharpe > benchmark), correcting for sample length, skew, kurtosis.
+
+    Per-period benchmark Sharpe; returns a probability in [0, 1]. Bailey &
+    Lopez de Prado (2012).
+    """
+    if len(returns) < 3:
+        return None
+    n, mean, std, skew, ex_kurt = _moments(returns)
+    # Degenerate/near-constant series: the Sharpe ratio is undefined, not
+    # infinite. An exact "== 0.0" check is unsafe — a list of equal Python
+    # floats still carries ~1e-18 variance, which would explode SR to ~1e15
+    # and report PSR == 1.0 from pure floating-point noise.
+    if std < 1e-12 or std <= abs(mean) * 1e-9:
+        return None
+    observed_sr = mean / std
+    # Bailey & Lopez de Prado (2012): the variance term uses FULL kurtosis,
+    # (gamma4 - 1)/4 == (excess_kurtosis + 2)/4. Using excess/4 omits the +2
+    # and understates SR variance, overstating PSR.
+    denom = math.sqrt(
+        max(1e-12, 1.0 - skew * observed_sr + ((ex_kurt + 2.0) / 4.0) * observed_sr**2)
+    )
+    return _norm_cdf((observed_sr - benchmark_sr) * math.sqrt(n - 1) / denom)
+
+
+def deflated_sharpe_ratio(returns: Sequence[float], n_trials: int) -> float | None:
+    """PSR against a benchmark Sharpe inflated by ``n_trials`` independent tries.
+
+    The more configurations searched, the higher the bar a Sharpe must clear
+    to be credible. Approximates the expected maximum Sharpe of ``n_trials``
+    null strategies and deflates against it.
+    """
+    if len(returns) < 3 or n_trials < 1:
+        return None
+    n, mean, std, _, _ = _moments(returns)
+    if std < 1e-12 or std <= abs(mean) * 1e-9:
+        return None
+    euler = 0.5772156649015329
+    if n_trials == 1:
+        expected_max = 0.0
+    else:
+        # E[max of n_trials standard normals], per-period scale
+        z1 = _inv_norm(1.0 - 1.0 / n_trials)
+        z2 = _inv_norm(1.0 - 1.0 / (n_trials * math.e))
+        expected_max = (1.0 - euler) * z1 + euler * z2
+    return probabilistic_sharpe_ratio(returns, benchmark_sr=expected_max)
+
+
+def _inv_norm(p: float) -> float:
+    """Inverse standard-normal CDF (Acklam's rational approximation)."""
+    p = min(max(p, 1e-9), 1 - 1e-9)
+    a = [-3.969683028665376e01, 2.209460984245205e02, -2.759285104469687e02,
+         1.383577518672690e02, -3.066479806614716e01, 2.506628277459239e00]
+    b = [-5.447609879822406e01, 1.615858368580409e02, -1.556989798598866e02,
+         6.680131188771972e01, -1.328068155288572e01]
+    c = [-7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e00,
+         -2.549732539343734e00, 4.374664141464968e00, 2.938163982698783e00]
+    d = [7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e00,
+         3.754408661907416e00]
+    plow, phigh = 0.02425, 1 - 0.02425
+    if p < plow:
+        q = math.sqrt(-2 * math.log(p))
+        return (((((c[0]*q+c[1])*q+c[2])*q+c[3])*q+c[4])*q+c[5]) / \
+               ((((d[0]*q+d[1])*q+d[2])*q+d[3])*q+1)
+    if p > phigh:
+        q = math.sqrt(-2 * math.log(1 - p))
+        return -(((((c[0]*q+c[1])*q+c[2])*q+c[3])*q+c[4])*q+c[5]) / \
+               ((((d[0]*q+d[1])*q+d[2])*q+d[3])*q+1)
+    q = p - 0.5
+    r = q * q
+    return (((((a[0]*r+a[1])*r+a[2])*r+a[3])*r+a[4])*r+a[5])*q / \
+           (((((b[0]*r+b[1])*r+b[2])*r+b[3])*r+b[4])*r+1)
