@@ -58,6 +58,120 @@ def hit_rate(pnls: Sequence[float]) -> float | None:
     return sum(1 for pnl in pnls if pnl > 0) / len(pnls)
 
 
+def alpha_beta(
+    returns: Sequence[float], benchmark_returns: Sequence[float]
+) -> tuple[float, float] | None:
+    """OLS (alpha per period, beta) of strategy returns on benchmark returns."""
+    n = min(len(returns), len(benchmark_returns))
+    if n < 2:
+        return None
+    r = list(returns)[-n:]
+    b = list(benchmark_returns)[-n:]
+    mean_b = sum(b) / n
+    mean_r = sum(r) / n
+    var_b = sum((x - mean_b) ** 2 for x in b)
+    if var_b == 0.0:
+        return None
+    cov = sum((b[i] - mean_b) * (r[i] - mean_r) for i in range(n))
+    beta = cov / var_b
+    alpha = mean_r - beta * mean_b
+    return alpha, beta
+
+
+def information_ratio(
+    returns: Sequence[float], benchmark_returns: Sequence[float],
+    periods_per_year: float = 252.0,
+) -> float | None:
+    """Annualized active-return / tracking-error vs a benchmark."""
+    n = min(len(returns), len(benchmark_returns))
+    if n < 2:
+        return None
+    active = [returns[i] - benchmark_returns[i] for i in range(n)]
+    mean = sum(active) / n
+    var = sum((a - mean) ** 2 for a in active) / (n - 1)
+    te = math.sqrt(var)
+    if te == 0.0:
+        return None
+    return mean / te * math.sqrt(periods_per_year)
+
+
+def calmar_ratio(
+    returns: Sequence[float], equity_curve: Sequence[float],
+    periods_per_year: float = 252.0,
+) -> float | None:
+    """Annualized return divided by max drawdown."""
+    if len(returns) < 1:
+        return None
+    mdd = max_drawdown(equity_curve)
+    if mdd == 0.0:
+        return None
+    annual_return = (sum(returns) / len(returns)) * periods_per_year
+    return annual_return / mdd
+
+
+def turnover(notional_traded: float, average_equity: float) -> float | None:
+    """Gross notional traded relative to average capital."""
+    if average_equity <= 0:
+        return None
+    return notional_traded / average_equity
+
+
+def expectancy_tstat(pnls: Sequence[float]) -> tuple[float, float | None]:
+    """Per-trade expectancy and its t-statistic (is mean P&L > 0 by chance?)."""
+    if not pnls:
+        return 0.0, None
+    n = len(pnls)
+    mean = sum(pnls) / n
+    if n < 2:
+        return mean, None
+    var = sum((p - mean) ** 2 for p in pnls) / (n - 1)
+    std = math.sqrt(var)
+    if std == 0.0:
+        return mean, None
+    return mean, mean / (std / math.sqrt(n))
+
+
+def benchmark_returns_buy_and_hold(closes: Sequence[float]) -> list[float]:
+    """Daily returns of a buy-and-hold position in a reference series."""
+    return [b / a - 1.0 for a, b in zip(closes, closes[1:]) if a > 0]
+
+
+def daily_returns_from_equity(points: Sequence[tuple[str, float]]) -> list[float]:
+    """Daily returns from (iso_ts, equity) points; last observation per date wins."""
+    by_date: dict[str, float] = {}
+    for ts, equity in sorted(points):
+        if equity > 0:
+            by_date[ts[:10]] = equity
+    values = [by_date[date] for date in sorted(by_date)]
+    return [b / a - 1.0 for a, b in zip(values, values[1:]) if a > 0]
+
+
+def dated_returns_from_equity(points: Sequence[tuple[str, float]]) -> dict[str, float]:
+    """Daily returns keyed by calendar date (last equity per date wins)."""
+    by_date: dict[str, float] = {}
+    for ts, equity in sorted(points):
+        if equity > 0:
+            by_date[ts[:10]] = equity
+    dates = sorted(by_date)
+    out: dict[str, float] = {}
+    for i in range(1, len(dates)):
+        prev = by_date[dates[i - 1]]
+        if prev > 0:
+            out[dates[i]] = by_date[dates[i]] / prev - 1.0
+    return out
+
+
+def align_returns(a: dict[str, float], b: dict[str, float]) -> tuple[list[float], list[float]]:
+    """Pair two date-keyed return series on their common dates (order-preserved).
+
+    Regressing positionally-zipped series whose dates do not match yields a
+    meaningless beta — align on calendar dates before alpha/beta/IR whenever
+    the two series' cadences can differ.
+    """
+    common = sorted(set(a) & set(b))
+    return [a[d] for d in common], [b[d] for d in common]
+
+
 def _norm_cdf(x: float) -> float:
     return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
 
