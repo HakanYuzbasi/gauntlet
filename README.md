@@ -1,29 +1,42 @@
 # Gauntlet
 
-Honest strategy-evaluation machinery, extracted from a live paper-trading
-system (fable5) whose predecessor lost real money by skipping exactly these
-checks.
+Gauntlet is the verification layer a trading-strategy backtest must pass
+through before its numbers deserve belief. It does three narrow things:
+**ante-hoc pre-registration** — freeze a strategy's configuration hash, trial
+count, and pass threshold *before* any out-of-sample data is touched;
+a **cumulative trials ledger** — the honest denominator for multiple-testing
+deflation, idempotent, append-only, and fail-closed; and **evidence
+statistics** — Probabilistic and Deflated Sharpe (Bailey & López de Prado
+2012) plus the plain risk metrics they build on. It was extracted from a live
+paper-trading system whose predecessor lost real money by skipping exactly
+these checks. Stdlib-only, broker-agnostic, Apache-2.0.
 
-Gauntlet is **not** a backtesting library. It is the verification layer a
-backtest must pass through before its numbers may be believed:
+## What it does
 
-| Module | What it enforces |
-|---|---|
-| `gauntlet.prereg` | **Ante-hoc pre-registration.** The strategy config hash, trial count, and pass threshold are frozen *before* any out-of-sample data is touched. Verification recomputes both the tamper hash and the live config hash and **fails closed** on any mismatch. |
-| `gauntlet.ledger` | **Cumulative trials ledger.** The deflation denominator is the true, ever-growing count of everything ever tried — idempotent per trial key, append-only, and fail-closed: a corrupt ledger reports a large conservative N, so damage makes the bar *harder*, never easier. |
-| `gauntlet.stats` | **Evidence statistics.** Probabilistic and Deflated Sharpe (Bailey & López de Prado 2012), plus Sharpe / Sortino / max-drawdown / hit-rate. Stdlib-only, plain sequences in, numbers out. |
+- Freezes a named strategy's commitment (`config` hash, `n_trials`, pass
+  threshold, survivorship disclosure) before out-of-sample evaluation, and
+  **fails closed** on any drift, hand-edit, or missing registration.
+- Counts every distinct trial ever recorded, across runs, so the
+  deflated-Sharpe denominator only ever rises. A corrupt ledger reports a
+  large conservative count — damage makes the bar *harder*, never easier.
+- Scores a return series against that true denominator: Sharpe, Sortino,
+  max drawdown, hit rate, PSR, and Deflated Sharpe.
+- Acts as a CI/Makefile guard: every command exits non-zero on refusal or
+  fail-closed denial.
 
-## Design rules
+## What it does not do
 
-- **Fail closed, always.** Missing, corrupt, or tampered evidence denies.
-- **Broker-agnostic by construction.** No broker, no data vendor, no
-  execution, no third-party dependencies. Bring your own backtest; Gauntlet
-  decides whether its output is admissible evidence.
-- **The denominator is never 1 by assumption.** `gauntlet dsr` refuses to run
-  without an explicit trial count or a ledger, and the ledger count always
-  wins if it is larger.
+- Run backtests, fetch market data, talk to brokers, or place orders.
+- Produce trading signals or make a strategy profitable.
+- Certify code: pre-registration binds a *configuration hash*, not your
+  codebase.
+- Count trials you never record.
 
-## CLI
+## Usage
+
+```
+pip install "gauntlet-verify @ git+https://github.com/HakanYuzbasi/gauntlet"
+```
 
 ```
 python -m gauntlet register --strategy mom_v1 --config cfg.json --n-trials 25 --pass-threshold 0.95
@@ -32,24 +45,45 @@ python -m gauntlet trials   --ledger trials.jsonl
 python -m gauntlet dsr      --returns oos_returns.json --ledger trials.jsonl
 ```
 
-`register` refuses to overwrite an existing registration without `--force`:
-re-registering resets the ante-hoc freeze and must be a deliberate research
-decision, never a script side effect.
+Two rules are enforced, not suggested: `register` refuses to overwrite an
+existing registration without `--force` (re-registering resets the ante-hoc
+freeze and must be a deliberate research decision, never a script side
+effect), and `dsr` refuses to run without an explicit trial count or a ledger
+— the deflation denominator is never 1 by assumption, and the ledger count
+always wins if it is larger.
+
+The same machinery is importable: `gauntlet.prereg`, `gauntlet.ledger`,
+`gauntlet.stats`.
+
+## Why trust it
+
+Every check fails closed: missing, corrupt, or tampered evidence denies —
+verification never crashes open. The code was not written as a library
+first; it was extracted from, and still gates, a real trading system, and its
+registration format remains byte-compatible with the evidence files that
+system froze before the extraction. No adoption, benchmark, or performance
+claims are made.
+
+## Limitations
+
+- Gauntlet cannot make a bad strategy good. It exists to stop you from
+  believing a bad one is good.
+- The ledger counts what you record. Corruption is detected and punished;
+  *omission is not* — an incomplete ledger silently understates the true
+  search and weakens deflation.
+- Pre-registration freezes configuration, not code. Changing the code while
+  holding the config constant is not detected.
+- Backtest and paper statistics are operational evidence, not profitability
+  proof, unless the caller models costs, slippage, and market impact.
+- v0.1: the API may change. Not on PyPI; install from this repository.
 
 ## Status
 
-v0.1 — split-ready extraction. This directory is shaped as a standalone repo
-root (`pyproject.toml`, `gauntlet/` package, `tests/`, CI workflow) but still
-lives inside the fable5 tree, which is consumer #1: fable5's
-`preregistration`, `trials_ledger`, and pure-metrics modules delegate here,
-byte-compatible with previously frozen evidence files, with re-export
-identity enforced by test. The distribution name is `gauntlet-verify` (PyPI
-already has a `gauntlet`); the import name is `gauntlet`.
+v0.1.0 — first standalone release. Distribution name `gauntlet-verify` (PyPI
+already has an unrelated `gauntlet`); import name `gauntlet`. Python ≥ 3.11,
+zero runtime dependencies. Licensed under Apache-2.0.
 
-Licensed under Apache-2.0. No
-adoption, benchmark, or performance claims are made.
-
-Standalone checks from this directory:
+Development checks:
 
 ```
 pip install -e '.[dev]'
