@@ -1,0 +1,50 @@
+# Standalone packaging for gauntlet. This directory is shaped as the future
+# repo root: splitting it out is `git filter-repo --subdirectory-filter libs/gauntlet`
+# (or a plain copy of this directory), nothing more.
+#
+# Distribution name is "gauntlet-verify" because "gauntlet" is already taken on
+# PyPI; the import name stays `gauntlet`.
+#
+# NOTE: no license is declared yet — the owner must choose one (MIT/Apache-2.0)
+# before the repo can be made public. Deliberately not defaulted.
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gauntlet-verify"
+version = "0.1.0"
+description = "Honest trading-strategy evaluation: ante-hoc pre-registration, a cumulative fail-closed trials ledger, and deflated-Sharpe evidence statistics. Not a backtester — the verification layer a backtest must pass through."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+keywords = [
+    "pre-registration",
+    "deflated-sharpe",
+    "multiple-testing",
+    "walk-forward",
+    "quantitative-finance",
+    "reproducibility",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Office/Business :: Financial :: Investment",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Repository = "https://github.com/HakanYuzbasi/gauntlet"
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[tool.setuptools.packages.find]
+include = ["gauntlet*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

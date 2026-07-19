@@ -38,7 +38,20 @@ decision, never a script side effect.
 
 ## Status
 
-v0.1 — in-tree extraction; fable5 is consumer #1 (its `preregistration`,
-`trials_ledger`, and pure-metrics modules now delegate here, byte-compatible
-with previously frozen evidence files). The planned next step is a standalone
-public repository; no adoption, benchmark, or performance claims are made.
+v0.1 — split-ready extraction. This directory is shaped as a standalone repo
+root (`pyproject.toml`, `gauntlet/` package, `tests/`, CI workflow) but still
+lives inside the fable5 tree, which is consumer #1: fable5's
+`preregistration`, `trials_ledger`, and pure-metrics modules delegate here,
+byte-compatible with previously frozen evidence files, with re-export
+identity enforced by test. The distribution name is `gauntlet-verify` (PyPI
+already has a `gauntlet`); the import name is `gauntlet`.
+
+Public release is deliberately blocked until a license is chosen. No
+adoption, benchmark, or performance claims are made.
+
+Standalone checks from this directory:
+
+```
+pip install -e '.[dev]'
+python -m pytest -q
+```
