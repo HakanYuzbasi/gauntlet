@@ -46,7 +46,7 @@ byte-compatible with previously frozen evidence files, with re-export
 identity enforced by test. The distribution name is `gauntlet-verify` (PyPI
 already has a `gauntlet`); the import name is `gauntlet`.
 
-Public release is deliberately blocked until a license is chosen. No
+Licensed under Apache-2.0. No
 adoption, benchmark, or performance claims are made.
 
 Standalone checks from this directory:

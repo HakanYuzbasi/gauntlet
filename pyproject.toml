@@ -4,12 +4,9 @@
 #
 # Distribution name is "gauntlet-verify" because "gauntlet" is already taken on
 # PyPI; the import name stays `gauntlet`.
-#
-# NOTE: no license is declared yet — the owner must choose one (MIT/Apache-2.0)
-# before the repo can be made public. Deliberately not defaulted.
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -17,6 +14,8 @@ name = "gauntlet-verify"
 version = "0.1.0"
 description = "Honest trading-strategy evaluation: ante-hoc pre-registration, a cumulative fail-closed trials ledger, and deflated-Sharpe evidence statistics. Not a backtester — the verification layer a backtest must pass through."
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = []
 keywords = [
