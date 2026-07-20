@@ -1,26 +1,36 @@
-"""Gauntlet CLI — register, verify, count trials, deflate.
+"""Gauntlet CLI — register, verify, count trials, deflate, attest, gate.
 
 ``python -m gauntlet <command>``. Every command is read-only except
-``register``, and every verification failure exits non-zero — the CLI is
-usable as a fail-closed guard in a Makefile or CI pipeline:
+``register`` (and ``checksum --manifest``, which writes a manifest), and every
+verification failure exits non-zero — the CLI is usable as a fail-closed guard
+in a Makefile or CI pipeline:
 
   gauntlet register --strategy s --config cfg.json --n-trials 25 --pass-threshold 0.95
   gauntlet verify   --strategy s --config cfg.json          # exit 1 on drift
   gauntlet trials   --ledger trials.jsonl
   gauntlet dsr      --returns oos.json --ledger trials.jsonl
+  gauntlet attest   --attestation a.json --min-dsr 0.95 --expected-config <hex>
+  gauntlet gate     --stats stats.json --criteria criteria.json
+  gauntlet checksum --file data.csv
 
 ``register`` refuses to overwrite an existing registration without ``--force``:
 a re-registration is a real research event and must be explicit, never an
-accidental side effect of re-running a script.
+accidental side effect of re-running a script. ``attest`` and ``gate`` fail
+closed exactly like their library counterparts: missing evidence, tampering,
+or an unmet criterion all exit 1.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
+from gauntlet import attestation as attestation_mod
+from gauntlet import data_contract
+from gauntlet import gate as gate_mod
 from gauntlet import ledger as ledger_mod
 from gauntlet import prereg, stats
 
@@ -145,6 +155,108 @@ def _cmd_dsr(args) -> int:
     return 0
 
 
+def _hmac_verifier_from_env(env_var: str | None):
+    """Build an HMAC verifier from a key held in an environment variable.
+
+    The key is never taken on the command line (argv leaks into process
+    listings and shell history). A named-but-unset variable is a hard error:
+    silently proceeding without the intended verifier would verify nothing.
+    """
+    if env_var is None:
+        return None
+    key = os.environ.get(env_var)
+    if not key:
+        raise SystemExit(f"error: --hmac-key-env {env_var!r} is not set in the environment")
+    return attestation_mod.make_hmac_verifier(key)
+
+
+def _cmd_attest(args) -> int:
+    try:
+        verifier = _hmac_verifier_from_env(args.hmac_key_env)
+    except SystemExit:
+        raise
+    result = attestation_mod.validate_attestation(
+        Path(args.attestation),
+        min_oos_deflated_sharpe=args.min_dsr,
+        expected_deployed_config=args.expected_config,
+        require_signature=args.require_signature,
+        signature_verifier=verifier,
+    )
+    print(f"attestation : {args.attestation}")
+    if result.valid:
+        payload = result.payload or {}
+        print("verdict     : VALID")
+        print(f"  oos_deflated_sharpe : {payload.get('oos_deflated_sharpe')}")
+        print(f"  cost_model          : {payload.get('cost_model')}")
+        print(f"  generated_at        : {payload.get('generated_at')}")
+        return 0
+    print("verdict     : DENIED (fail-closed)")
+    for reason in result.failures:
+        print(f"  - {reason}", file=sys.stderr)
+    return 1
+
+
+def _load_json_object(path: str, what: str) -> dict:
+    try:
+        parsed = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"error: cannot read {what} {path!r}: {exc}")
+    if not isinstance(parsed, dict):
+        raise SystemExit(f"error: {what} {path!r} must be a JSON object")
+    return parsed
+
+
+def _cmd_gate(args) -> int:
+    criteria = _load_json_object(args.criteria, "criteria")
+    observed = _load_json_object(args.stats, "stats")
+    try:
+        verifier = _hmac_verifier_from_env(args.hmac_key_env)
+        gate = gate_mod.Gate(criteria)
+        gate.assert_allowed(
+            observed,
+            attestation_path=args.attestation,
+            expected_deployed_config=args.expected_config,
+            min_oos_deflated_sharpe=args.min_dsr,
+            require_signature=args.require_signature,
+            signature_verifier=verifier,
+        )
+    except gate_mod.GateError as exc:
+        print(f"DENIED (fail-closed): {exc}", file=sys.stderr)
+        return 1
+    print(f"gate        : {args.criteria}")
+    print(f"stats       : {args.stats}")
+    print("verdict     : PASSED")
+    return 0
+
+
+def _cmd_checksum(args) -> int:
+    path = Path(args.file)
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise SystemExit(f"error: cannot read {args.file!r}: {exc}")
+    digest = data_contract.sha256_hex(raw)
+    print(f"file        : {path}")
+    print(f"sha256      : {digest}")
+    if args.manifest:
+        manifest = {
+            "source": args.source,
+            "retrieved_at": None,
+            "dataset_sha256": digest,
+            "rows": None,
+            "bytes": len(raw),
+            "file": str(path),
+        }
+        from gauntlet._clock import utc_now_iso
+
+        manifest["retrieved_at"] = utc_now_iso()
+        out = Path(args.manifest)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        print(f"manifest    : {out}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="gauntlet",
@@ -187,6 +299,41 @@ def main(argv: list[str] | None = None) -> int:
     p_dsr.add_argument("--n-trials", type=int, default=None,
                        help="explicit denominator (the ledger count still wins if larger)")
     p_dsr.set_defaults(func=_cmd_dsr)
+
+    p_att = sub.add_parser("attest", help="fail-closed validation of an attestation record")
+    p_att.add_argument("--attestation", required=True, help="attestation JSON file")
+    p_att.add_argument("--min-dsr", type=float, required=True,
+                       help="minimum out-of-sample deflated Sharpe the record must carry")
+    p_att.add_argument("--expected-config", required=True,
+                       help="deployment config fingerprint the record must match")
+    p_att.add_argument("--require-signature", action="store_true",
+                       help="demand a valid HMAC signature (denies without a verifier key)")
+    p_att.add_argument("--hmac-key-env", default=None,
+                       help="environment variable holding the HMAC key (never pass the key itself)")
+    p_att.set_defaults(func=_cmd_attest)
+
+    p_gate = sub.add_parser("gate", help="mechanical go/no-go over pre-registered criteria")
+    p_gate.add_argument("--stats", required=True,
+                        help="JSON object of observed statistics, e.g. {\"sharpe\": 1.1}")
+    p_gate.add_argument("--criteria", required=True,
+                        help="JSON object of min_*/max_* thresholds, e.g. {\"min_sharpe\": 1.0}")
+    p_gate.add_argument("--attestation", default=None,
+                        help="also demand a valid attestation record")
+    p_gate.add_argument("--expected-config", default=None,
+                        help="deployment config fingerprint the attestation must match")
+    p_gate.add_argument("--min-dsr", type=float, default=None,
+                        help="minimum deflated Sharpe the attestation must carry")
+    p_gate.add_argument("--require-signature", action="store_true")
+    p_gate.add_argument("--hmac-key-env", default=None)
+    p_gate.set_defaults(func=_cmd_gate)
+
+    p_sum = sub.add_parser("checksum", help="sha256 provenance hash of a dataset file")
+    p_sum.add_argument("--file", required=True, help="raw dataset file to hash")
+    p_sum.add_argument("--manifest", default=None,
+                       help="optionally write a non-secret provenance manifest JSON here")
+    p_sum.add_argument("--source", default="unspecified",
+                       help="dataset source recorded in the manifest")
+    p_sum.set_defaults(func=_cmd_checksum)
 
     args = parser.parse_args(argv)
     return args.func(args)
