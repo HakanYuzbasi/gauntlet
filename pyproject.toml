@@ -11,7 +11,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gauntlet-verify"
-version = "0.2.0"
+version = "0.3.0"
 description = "Honest trading-strategy evaluation: ante-hoc pre-registration, a cumulative fail-closed trials ledger, deflated-Sharpe evidence statistics, signed attestations, a mechanical go/no-go gate, and an admissible-dataset contract. Not a backtester — the verification layer a backtest must pass through."
 readme = "README.md"
 license = "Apache-2.0"

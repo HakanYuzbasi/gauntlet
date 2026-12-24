@@ -222,6 +222,25 @@ def deflated_sharpe_ratio(returns: Sequence[float], n_trials: int) -> float | No
     The more configurations searched, the higher the bar a Sharpe must clear
     to be credible. Approximates the expected maximum Sharpe of ``n_trials``
     null strategies and deflates against it.
+
+    The benchmark is ``E[max SR] = sigma_SR * z_N``, and BOTH factors matter:
+
+    * ``z_N`` is the expected maximum of ``n_trials`` *standard normals*. It is
+      dimensionless — a number of standard deviations, not a Sharpe ratio.
+    * ``sigma_SR`` is the standard error of an estimated Sharpe, which converts
+      ``z_N`` into the per-period Sharpe units that ``observed_sr`` is measured
+      in. Under the null ``Var(SR_hat) ~= 1/n_obs``, so ``sigma_SR = 1/sqrt(n-1)``
+      — the same ``n-1`` that :func:`probabilistic_sharpe_ratio` uses, so the two
+      functions agree on the convention.
+
+    Omitting ``sigma_SR`` is not a small error. It amounts to assuming
+    ``sigma_SR = 1`` per period, which makes the benchmark ``sqrt(n_obs)`` too
+    large and — worse — makes the bar TIGHTEN as more data is collected, because
+    the benchmark stays fixed while the estimate's precision improves. At
+    ``n_obs = 3402`` the unscaled form demands a per-period Sharpe of 2.31 from a
+    *null* strategy, an annualised Sharpe of about 36.6, which nothing can clear.
+    Versions before 0.3.0 had exactly that defect; any deflated Sharpe computed
+    with them is not comparable with one computed now.
     """
     if len(returns) < 3 or n_trials < 1:
         return None
@@ -230,12 +249,22 @@ def deflated_sharpe_ratio(returns: Sequence[float], n_trials: int) -> float | No
         return None
     euler = 0.5772156649015329
     if n_trials == 1:
+        # The maximum of a single draw is that draw, whose null expectation is 0,
+        # so the deflated statistic collapses to PSR against a zero benchmark.
+        # sigma_SR would only scale zero, hence no branch for it here.
         expected_max = 0.0
     else:
-        # E[max of n_trials standard normals], per-period scale
+        # E[max of n_trials standard normals] -- dimensionless.
         z1 = _inv_norm(1.0 - 1.0 / n_trials)
         z2 = _inv_norm(1.0 - 1.0 / (n_trials * math.e))
-        expected_max = (1.0 - euler) * z1 + euler * z2
+        # ...scaled into per-period Sharpe units. n >= 3 is guaranteed above, so
+        # n - 1 >= 2 and this cannot divide by zero.
+        sigma_sr = 1.0 / math.sqrt(n - 1)
+        expected_max = sigma_sr * ((1.0 - euler) * z1 + euler * z2)
+    if not math.isfinite(expected_max):
+        # Belt and braces: an unusable benchmark must deny rather than silently
+        # produce a probability. Not reachable for n >= 3 and finite z_N.
+        return None
     return probabilistic_sharpe_ratio(returns, benchmark_sr=expected_max)
 
 
